@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="pl">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pilot DeLorean</title>
+<style>
+:root{color-scheme:light dark;--bg:#dfe3e6;--fg:#15202b;--key:#b9c1c8;--on:#ff8a00}
+@media(prefers-color-scheme:dark){:root{--bg:#1c2229;--fg:#e8edf1;--key:#3a454f}}
+body{background:var(--bg);color:var(--fg);font:17px system-ui,sans-serif;max-width:22rem;margin:auto;padding:1rem;text-align:center}
+input,button{font:inherit;box-sizing:border-box;width:100%;padding:.6rem;margin:.25rem 0}
+#joy{width:14rem;height:14rem;border-radius:50%;background:var(--key);margin:1rem auto;position:relative;touch-action:none;user-select:none;-webkit-user-select:none}
+#knob{width:5rem;height:5rem;border-radius:50%;background:var(--on);position:absolute;left:4.5rem;top:4.5rem;pointer-events:none}
+details{text-align:left}label{display:block;margin:.5rem 0}label input{width:auto}select{width:100%;font:inherit}
+</style>
+<h1>DeLorean</h1>
+<input id="host" value="yf1076fe.aka.eu-central-1.emqxsl.com" aria-label="Adres brokera">
+<input id="user" value="rccar" aria-label="Login MQTT">
+<input id="pass" type="password" placeholder="Hasło MQTT">
+<button id="go">Połącz</button>
+<p id="status" role="status">Niepołączony</p>
+<div id="joy" aria-label="Joystick"><div id="knob"></div></div>
+<p>Komputer: W, S, A, D lub strzałki. Telefon: przeciągnij joystick.</p>
+<details><summary>Ustawienia kierunków</summary>
+<label><select id="type"><option value="steer">Napęd + osobny silnik skrętu</option><option value="tank">Silnik lewy + prawy</option></select></label>
+<label><input type="checkbox" id="swap"> Zamień silniki miejscami</label>
+<label><input type="checkbox" id="invA"> Odwróć napęd (lub lewy silnik)</label>
+<label><input type="checkbox" id="invB"> Odwróć skręt (lub prawy silnik)</label>
+</details>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mqtt/5.10.1/mqtt.min.js"></script>
+<script>
+const $=id=>document.getElementById(id), TOPIC='delorean/test';
+let client, timer, active;
+const say=t=>$('status').textContent=t;
+$('go').onclick=()=>{
+  if(typeof mqtt==='undefined') return say('Nie wczytała się biblioteka MQTT. Sprawdź internet.');
+  if(client) client.end(true);
+  say('Łączenie…');
+  client=mqtt.connect('wss://'+$('host').value.trim()+':8084/mqtt',{username:$('user').value,password:$('pass').value,queueQoSZero:false});
+  client.on('connect',()=>say('Połączono z brokerem'));
+  client.on('close',()=>{release();say('Brak połączenia, ponawiam…')});
+  client.on('error',e=>say('Błąd: '+e.message));
+};
+const clamp=v=>Math.max(-1,Math.min(1,v));
+const sym=v=>v>0?'+':v<0?'-':'0';
+const held=new Set(); let joy={x:0,y:0}, last='00';
+const has=(...k)=>k.some(c=>held.has(c))?1:0;
+function command(){
+  const x=clamp(joy.x+has('KeyD','ArrowRight')-has('KeyA','ArrowLeft'));
+  const y=clamp(joy.y+has('KeyW','ArrowUp')-has('KeyS','ArrowDown'));
+  let [a,b]=$('type').value==='steer'?[y,x]:[clamp(y+x),clamp(y-x)];
+  if($('invA').checked) a=-a;
+  if($('invB').checked) b=-b;
+  if($('swap').checked) [a,b]=[b,a];
+  return sym(a)+sym(b);
+}
+function send(){
+  const c=command();
+  if((c!=='00'||last!=='00')&&client&&client.connected) client.publish(TOPIC,c);
+  last=c;
+}
+setInterval(send,150);
+function release(){held.clear();center();}
+const pad=$('joy'), knob=$('knob'); let finger=null;
+function center(){finger=null;joy={x:0,y:0};knob.style.transform='';send();}
+function move(e){
+  if(e.pointerId!==finger) return;
+  const r=pad.getBoundingClientRect(), R=r.width/2;
+  let dx=(e.clientX-r.left-R)/R, dy=(e.clientY-r.top-R)/R;
+  const d=Math.max(1,Math.hypot(dx,dy)); dx/=d; dy/=d;
+  knob.style.transform=`translate(${dx*R*.65}px,${dy*R*.65}px)`;
+  joy={x:Math.abs(dx)>.4?Math.sign(dx):0, y:Math.abs(dy)>.4?-Math.sign(dy):0};
+  send();
+}
+pad.addEventListener('pointerdown',e=>{finger=e.pointerId;pad.setPointerCapture(finger);move(e)});
+pad.addEventListener('pointermove',move);
+['pointerup','pointercancel','lostpointercapture'].forEach(n=>pad.addEventListener(n,e=>{if(e.pointerId===finger)center()}));
+const used=/^(Key[WASD]|Arrow(Up|Down|Left|Right))$/;
+addEventListener('keydown',e=>{if(used.test(e.code)&&!['text','password'].includes(e.target.type)&&e.target.tagName!=='SELECT'){e.preventDefault();held.add(e.code);send()}});
+addEventListener('keyup',e=>{if(held.delete(e.code))send()});
+addEventListener('blur',release);
+document.addEventListener('visibilitychange',()=>{if(document.hidden) release()});
+['type','swap','invA','invB'].forEach(id=>{
+  const el=$(id), k=el.type==='checkbox'?'checked':'value';
+  try{const v=localStorage.getItem(id); if(v!==null) el[k]=JSON.parse(v)}catch{}
+  el.onchange=()=>{try{localStorage.setItem(id,JSON.stringify(el[k]))}catch{}};
+});
+</script>
+</html>
